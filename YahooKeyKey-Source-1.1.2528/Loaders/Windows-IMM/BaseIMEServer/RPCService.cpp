@@ -187,8 +187,12 @@ void BISHideStatusBar(
 	Logger logger("RPC endpoint");
 	logger.debug("BISHideStatusBar");
 
+	msclr::lock lock(ServerLock::SharedLock);
+
 	PVLoaderContext* context = (PVLoaderContext*)paramContext;
-    if (context == IMEServer::SharedIMEServer()->activeContext()) {
+    PVLoaderContext* activeContext = IMEServer::SharedIMEServer()->activeContext();
+    // Deselection can clear the active context before requesting that the bar be hidden.
+    if (!activeContext || context == activeContext) {
        	SharedUI::StatusBar->Hide();
 	}
 }
