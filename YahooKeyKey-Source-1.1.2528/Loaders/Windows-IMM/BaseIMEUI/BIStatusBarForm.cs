@@ -49,6 +49,7 @@ namespace BaseIMEUI
 
         private bool m_isUsingSystemTrayMode = false;
         private bool m_shouldDisplay = false;
+        private bool m_pendingForegroundShow = false;
         private bool m_dictionaryFormShouldDisplay = false;
         private bool m_isInputMethodDropDownOpened = false;
         private bool m_isLocationInitialized = false;
@@ -96,6 +97,7 @@ namespace BaseIMEUI
                 this.CheckUpdateOnLaunch();
             }
             this.InstallIdleTimer();
+            this.InstallForegroundTimer();
         }
 
 		private void RestoreOriginalControls()
@@ -152,6 +154,68 @@ namespace BaseIMEUI
         }
 
         #region Override the hide and show events.
+        private enum ForegroundInput { Unknown, KeyKey, Other }
+
+        [DllImport("user32.dll", ExactSpelling = true)]
+        private static extern IntPtr GetForegroundWindow();
+
+        [DllImport("user32.dll", ExactSpelling = true)]
+        private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+
+        [DllImport("user32.dll", ExactSpelling = true)]
+        private static extern IntPtr GetKeyboardLayout(uint threadId);
+
+        [DllImport("kernel32.dll", ExactSpelling = true)]
+        private static extern uint GetCurrentProcessId();
+
+        [DllImport("imm32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        private static extern uint ImmGetIMEFileNameW(IntPtr layout, StringBuilder fileName, uint size);
+
+        private static ForegroundInput GetForegroundInput()
+        {
+            IntPtr window = GetForegroundWindow();
+            if (window == IntPtr.Zero)
+                return ForegroundInput.Unknown;
+
+            uint processId;
+            uint threadId = GetWindowThreadProcessId(window, out processId);
+            // Keep the current visibility while a KeyKey tool window has focus.
+            if (threadId == 0 || processId == GetCurrentProcessId())
+                return ForegroundInput.Unknown;
+
+            IntPtr layout = GetKeyboardLayout(threadId);
+            if (layout == IntPtr.Zero)
+                return ForegroundInput.Unknown;
+
+            StringBuilder name = new StringBuilder(260);
+            uint length = ImmGetIMEFileNameW(layout, name, (uint)name.Capacity);
+            if (GetForegroundWindow() != window || GetKeyboardLayout(threadId) != layout)
+                return ForegroundInput.Unknown;
+
+            return length != 0 && String.Equals(Path.GetFileName(name.ToString()), "KEYKEY.IME", StringComparison.OrdinalIgnoreCase)
+                ? ForegroundInput.KeyKey : ForegroundInput.Other;
+        }
+
+        private void InstallForegroundTimer()
+        {
+            System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer(this.components);
+            timer.Interval = 500;
+            timer.Tick += this.CheckForegroundStatusBar;
+            timer.Start();
+        }
+
+        private void CheckForegroundStatusBar(object sender, EventArgs e)
+        {
+            if (!this.m_shouldDisplay && !this.m_pendingForegroundShow)
+                return;
+
+            ForegroundInput foreground = GetForegroundInput();
+            if (foreground == ForegroundInput.Other)
+                this.Hide();
+            else if (foreground == ForegroundInput.KeyKey && this.m_pendingForegroundShow)
+                this.Show();
+        }
+
         /// <summary>
         /// Override the default Hide() method.
         /// The DropDown menus, Dictionary search window and the Symbol Table
@@ -159,6 +223,7 @@ namespace BaseIMEUI
         /// </summary>
         public new void Hide()
         {
+            this.m_pendingForegroundShow = false;
             if (this.m_shouldDisplay == false)
                 return;
 
@@ -263,6 +328,15 @@ namespace BaseIMEUI
         /// </summary>
         public new void Show()
         {
+            ForegroundInput foreground = GetForegroundInput();
+            this.m_pendingForegroundShow = !this.m_shouldDisplay && foreground == ForegroundInput.Unknown;
+            if (foreground != ForegroundInput.KeyKey)
+            {
+                if (foreground == ForegroundInput.Other && this.m_shouldDisplay)
+                    this.Hide();
+                return;
+            }
+
             if (this.m_shouldDisplay == true)
                 return;
 
